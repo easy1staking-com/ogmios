@@ -5,6 +5,9 @@
 {-# LANGUAGE AllowAmbiguousTypes #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE QuasiQuotes #-}
+-- TODO: Migrate GetStakeDistribution to GetStakeDistribution2 (added in
+-- ShelleyNodeToClientVersion13) and remove this suppression.
+{-# OPTIONS_GHC -fno-warn-deprecations #-}
 
 module Ogmios.Data.Json.Query
     ( -- * Types
@@ -17,14 +20,14 @@ module Ogmios.Data.Json.Query
     , AdHocQuery (..)
 
       -- ** Types in queries
-    , AccountState (..)
+    , Ledger.ChainAccountState
     , DRepSummary (..)
     , Delegations
     , Deposits
     , GenesisConfig
     , Interpreter
-    , Ledger.PoolParams
-    , PoolRewardsInfo (..)
+    , Ledger.StakePoolParams
+    , PoolRewardsInfo' (..)
     , RewardAccountSummaries
     , RewardAccountSummary (..)
     , RewardAccounts
@@ -104,6 +107,10 @@ module Ogmios.Data.Json.Query
 
 import Ogmios.Data.Json.Prelude
 
+import Cardano.Ledger.Compactible
+    ( fromCompact
+    )
+
 import Cardano.Crypto.Hash
     ( hashFromBytes
     , hashFromTextAsHex
@@ -152,8 +159,7 @@ import Cardano.Ledger.Shelley.Genesis
     ( ShelleyGenesis
     )
 import Cardano.Ledger.Shelley.LedgerState
-    ( AccountState (..)
-    )
+    ()
 import Cardano.Ledger.Shelley.Rewards
     ( StakeShare (..)
     )
@@ -192,7 +198,7 @@ import Ogmios.Data.EraTranslation
     , Upgrade (..)
     )
 import Ogmios.Data.Ledger.Rewards
-    ( PoolRewardsInfo (..)
+    ( PoolRewardsInfo' (..)
     , RewardsProvenance (..)
     , newRewardsProvenance
     )
@@ -298,6 +304,8 @@ import qualified PlutusLedgerApi.Common as Plutus
 import qualified Cardano.Ledger.Address as Ledger
 import qualified Cardano.Ledger.Allegra.Scripts as Ledger.Allegra
 import qualified Cardano.Ledger.Alonzo.Scripts as Ledger.Alonzo
+import Cardano.Ledger.Api
+    ()
 import qualified Cardano.Ledger.Babbage.TxBody as Ledger.Babbage
 import qualified Cardano.Ledger.BaseTypes as Ledger
 import qualified Cardano.Ledger.Coin as Ledger
@@ -309,7 +317,6 @@ import qualified Cardano.Ledger.Hashes as Ledger
 import qualified Cardano.Ledger.Mary.Value as Ledger.Mary
 import qualified Cardano.Ledger.Plutus.Data as Ledger.Plutus
 import qualified Cardano.Ledger.Plutus.Language as Ledger.Plutus
-import qualified Cardano.Ledger.PoolParams as Ledger
 import qualified Cardano.Ledger.Shelley.Scripts as Ledger.Shelley
 import qualified Cardano.Ledger.State as Ledger
 import qualified Cardano.Ledger.TxIn as Ledger
@@ -326,15 +333,14 @@ import qualified Ogmios.Data.Json.Alonzo as Alonzo
 import qualified Ogmios.Data.Json.Babbage as Babbage
 import qualified Ogmios.Data.Json.Byron as Byron
 import qualified Ogmios.Data.Json.Conway as Conway
+import qualified Ogmios.Data.Json.Dijkstra as Dijkstra
 import qualified Ogmios.Data.Json.Mary as Mary
 import qualified Ogmios.Data.Json.Shelley as Shelley
 
--- FIXME
--- Needed with ouroboros-cardano-consensus==0.18.0.0. Otherwise, use the following:
---
--- import qualified Cardano.Ledger.PoolDistr as Ledger
--- import qualified Cardano.Ledger.Api.State.Query as Ledger
 import qualified Cardano.Protocol.TPraos.Rules.Tickn as TPraos
+import Data.OMap.Strict
+    ( OMap
+    )
 import qualified Ouroboros.Consensus.Shelley.Ledger.Query.Types as Consensus
 
 
@@ -498,35 +504,35 @@ type GenResult crypto f t =
     Proxy (QueryResult crypto t) -> f (QueryResult crypto t)
 
 type Delegations =
-    Map (Ledger.Credential 'Staking) (Ledger.KeyHash 'StakePool)
+    Map (Ledger.Credential Staking) (Ledger.KeyHash StakePool)
 
 type Deposits =
-    Map (Ledger.Credential 'Staking ) Coin
+    Map (Ledger.Credential Staking ) Coin
 
 type VoteDelegatees =
-    Map (Ledger.Credential 'Staking) Ledger.DRep
+    Map (Ledger.Credential Staking) Ledger.DRep
 
 type RewardAccounts =
-    Map (Ledger.Credential 'Staking) Coin
+    Map (Ledger.Credential Staking) Coin
 
 type RewardAccountSummaries =
-    Map (Ledger.Credential 'Staking) RewardAccountSummary
+    Map (Ledger.Credential Staking) RewardAccountSummary
 
 type StakePoolsPerformances =
     ( Sh.Api.RewardParams
-    , Map (Ledger.KeyHash 'StakePool) Sh.Api.RewardInfoPool
+    , Map (Ledger.KeyHash StakePool) Sh.Api.RewardInfoPool
     )
 
 data RewardAccountSummary = RewardAccountSummary
-    { poolDelegate :: !(StrictMaybe (Ledger.KeyHash 'StakePool))
+    { poolDelegate :: !(StrictMaybe (Ledger.KeyHash StakePool))
     , drepDelegate :: !(StrictMaybe Ledger.DRep)
     , rewards :: !Coin
     , deposit :: !Coin
     } deriving (Eq, Show, Generic)
 
 data DRepSummary
-    = AlwaysAbstain Coin (Set (Ledger.Credential 'Staking))
-    | AlwaysNoConfidence Coin (Set (Ledger.Credential 'Staking))
+    = AlwaysAbstain Coin (Set (Ledger.Credential Staking))
+    | AlwaysNoConfidence Coin (Set (Ledger.Credential Staking))
     | Registered Coin Ledger.DRepState
     deriving (Eq, Show, Generic)
 
@@ -535,13 +541,13 @@ data DRepSummary
 --
 
 encodeAccountState
-    :: AccountState
+    :: Ledger.ChainAccountState
     -> Json
 encodeAccountState st =
     "treasury" .=
-        encodeCoin (asTreasury st) <>
+        encodeCoin (Ledger.casTreasury st) <>
     "reserves" .=
-        encodeCoin (asReserves st)
+        encodeCoin (Ledger.casReserves st)
     & encodeObject
 
 encodeBound
@@ -616,11 +622,12 @@ encodeEraSummary x =
             SNothing
 
 encodeGovActionState
-    :: GovActionState ConwayEra
+    :: (Ledger.PParamsUpdate era -> Json)
+    -> GovActionState era
     -> Json
-encodeGovActionState st =
+encodeGovActionState encodePParamsUpdateInEra st =
       "proposal" .= Conway.encodeGovActionId (gasId st)
-   <> Conway.encodeProposalProcedure (gasProposalProcedure st)
+   <> Conway.encodeProposalProcedure encodePParamsUpdateInEra (gasProposalProcedure st)
    <> "since" .= (encodeSingleton "epoch" . encodeEpochNo) (gasProposedIn st)
    <> "until" .= (encodeSingleton "epoch" . encodeEpochNo) (gasExpiresAfter st)
    <> "votes" .= encodeMapAsList
@@ -698,7 +705,7 @@ encodePoolDistr =
         & encodeObject
 
 encodeRewardInfoPool
-    :: Ledger.KeyHash 'StakePool
+    :: Ledger.KeyHash StakePool
     -> Sh.Api.RewardInfoPool
     -> Json
 encodeRewardInfoPool poolId info =
@@ -760,10 +767,10 @@ encodeRewardsProvenance rp =
     )
   where
     encodePoolRewardInfo i = encodeObject $
-        "relativeStake" .= encodeRational (unStakeShare $ poolRelativeStake i) <>
-        "blocksMade" .= encodeNatural (poolBlocks i) <>
-        "totalRewards" .= encodeCoin (poolPot i) <>
-        "leaderReward" .= encodeCoin (poolLeaderReward i) <>
+        "relativeStake" .= encodeRational (unStakeShare $ poolRelativeStake' i) <>
+        "blocksMade" .= encodeNatural (poolBlocks' i) <>
+        "totalRewards" .= encodeCoin (poolPot' i) <>
+        "leaderReward" .= encodeCoin (poolLeaderReward' i) <>
         "delegators" .= encodeMapAsList
             (\k v -> encodeObject $
                 Shelley.encodeCredential "credential" k <>
@@ -815,8 +822,8 @@ deserialisePartialNewEpochState (Serialised bytes) =
     decodePartialLedgerState
         :: forall s. ()
         => StateT
-            ( Binary.Interns (Ledger.Credential 'Staking)
-            , Binary.Interns (Ledger.KeyHash 'StakePool)
+            ( Binary.Interns (Ledger.Credential Staking)
+            , Binary.Interns (Ledger.KeyHash StakePool)
             , Binary.Interns (Ledger.Credential DRepRole)
             , Binary.Interns (Ledger.Credential HotCommitteeRole)
             )
@@ -847,7 +854,7 @@ encodeSafeZone = \case
         encodeNull
 
 encodeStakePools
-    :: Map (Ledger.KeyHash 'StakePool) (Maybe Ledger.PoolParams, StrictMaybe Coin)
+    :: Map (Ledger.KeyHash StakePool) (Maybe Ledger.StakePoolParams, StrictMaybe Coin)
     -> Json
 encodeStakePools =
     encodeObject . encodeMapSeries Shelley.stringifyPoolId (\k (params, stake) ->
@@ -893,6 +900,11 @@ parseQueryLedgerConstitution genResult =
                     (LSQ.BlockQuery (QueryIfCurrentConway GetConstitution))
                     (eraMismatchOrResult (encodeObject . Conway.encodeConstitution))
                     (genResult $ Proxy @ConwayEra)
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeStandardQuery
+                    (LSQ.BlockQuery (QueryIfCurrentDijkstra GetConstitution))
+                    (eraMismatchOrResult (encodeObject . Conway.encodeConstitution))
+                    (genResult $ Proxy @DijkstraEra)
 
 parseQueryLedgerConstitutionalCommittee
     :: forall f crypto. ()
@@ -915,6 +927,11 @@ parseQueryLedgerConstitutionalCommittee genResult =
             SomeShelleyEra ShelleyBasedEraConway ->
                 Just $ SomeStandardQuery
                     (LSQ.BlockQuery (QueryIfCurrentConway $ GetCommitteeMembersState mempty mempty mempty))
+                    (eraMismatchOrResult Conway.encodeCommitteeMembersState)
+                    genResult
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeStandardQuery
+                    (LSQ.BlockQuery (QueryIfCurrentDijkstra $ GetCommitteeMembersState mempty mempty mempty))
                     (eraMismatchOrResult Conway.encodeCommitteeMembersState)
                     genResult
 
@@ -949,26 +966,43 @@ parseQueryLedgerDelegateRepresentatives genResult =
             SomeShelleyEra ShelleyBasedEraBabbage ->
                 Nothing
             SomeShelleyEra ShelleyBasedEraConway ->
-                Just $ SomeCompoundQuery
-                    -- Re-enable as soon as NodeToClientV_23 becomes available
-                    -- in a released cardano-node.
-                    --
-                    -- (LSQ.BlockQuery
-                    --     (QueryIfCurrentConway
-                    --         (GetDRepDelegations dreps)
-                    --     )
-                    -- )
+                Just $ SomeCompound2Query
                     (LSQ.BlockQuery
                         (QueryIfCurrentConway
-                            (GetDRepState credentials)
+                            (GetDRepDelegations dreps)
                         )
                     )
                     (\_ -> LSQ.BlockQuery
                         (QueryIfCurrentConway
+                            (GetDRepState credentials)
+                        )
+                    )
+                    (\_ _ -> LSQ.BlockQuery
+                        (QueryIfCurrentConway
                             (GetDRepStakeDistr dreps)
                         )
                     )
-                    (\st distr -> let delegs = Map.empty in mergeAll delegs (Map.mapKeys Ledger.credToDRep st) distr)
+                    (\delegs st distr -> mergeAll delegs (Map.mapKeys Ledger.credToDRep st) distr)
+                    (eraMismatchOrResult (encodeMapAsList encodeDRepSummary . withDefaultProtocolDreps))
+                    genResult
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeCompound2Query
+                    (LSQ.BlockQuery
+                        (QueryIfCurrentDijkstra
+                            (GetDRepDelegations dreps)
+                        )
+                    )
+                    (\_ -> LSQ.BlockQuery
+                        (QueryIfCurrentDijkstra
+                            (GetDRepState credentials)
+                        )
+                    )
+                    (\_ _ -> LSQ.BlockQuery
+                        (QueryIfCurrentDijkstra
+                            (GetDRepStakeDistr dreps)
+                        )
+                    )
+                    (\delegs st distr -> mergeAll delegs (Map.mapKeys Ledger.credToDRep st) distr)
                     (eraMismatchOrResult (encodeMapAsList encodeDRepSummary . withDefaultProtocolDreps))
                     genResult
   where
@@ -980,7 +1014,7 @@ parseQueryLedgerDelegateRepresentatives genResult =
         . Map.alter (<|> Just (AlwaysNoConfidence mempty Set.empty)) Ledger.DRepAlwaysNoConfidence
 
     mergeAll
-        :: Map Ledger.DRep (Set (Ledger.Credential 'Staking))
+        :: Map Ledger.DRep (Set (Ledger.Credential Staking))
         -> Map Ledger.DRep Ledger.DRepState
         -> Map Ledger.DRep Coin
         -> Map Ledger.DRep DRepSummary
@@ -1041,7 +1075,7 @@ parseQueryLedgerDelegateRepresentatives genResult =
               "mandate" .=
                 (encodeSingleton "epoch" . encodeEpochNo) (Ledger.drepExpiry summary)
            <> "deposit" .=
-                encodeCoin (Ledger.drepDeposit summary)
+                (encodeCoin . fromCompact) (Ledger.drepDeposit summary)
            <> "stake" .=
                 encodeCoin stake
            <> "metadata" .=? OmitWhenNothing
@@ -1078,6 +1112,8 @@ parseQueryLedgerEpoch genResult =
                     LSQ.BlockQuery $ QueryIfCurrentBabbage GetEpochNo
                 SomeShelleyEra ShelleyBasedEraConway ->
                     LSQ.BlockQuery $ QueryIfCurrentConway GetEpochNo
+                SomeShelleyEra ShelleyBasedEraDijkstra ->
+                    LSQ.BlockQuery $ QueryIfCurrentDijkstra GetEpochNo
             )
 
 parseQueryLedgerEraStart
@@ -1106,6 +1142,8 @@ parseQueryLedgerEraStart genResult =
                 SomeShelleyEra ShelleyBasedEraBabbage ->
                     LSQ.BlockQuery $ QueryAnytimeBabbage GetEraStart
                 SomeShelleyEra ShelleyBasedEraConway ->
+                    LSQ.BlockQuery $ QueryAnytimeConway GetEraStart
+                SomeShelleyEra ShelleyBasedEraDijkstra ->
                     LSQ.BlockQuery $ QueryAnytimeConway GetEraStart
             )
 
@@ -1162,10 +1200,15 @@ parseQueryLedgerTip genResultInEraTPraos genResultInEraPraos =
                     (LSQ.BlockQuery (QueryIfCurrentConway GetLedgerTip))
                     (eraMismatchOrResult (encodePoint . castPoint @(Praos crypto)))
                     (genResultInEraPraos (Proxy @ConwayEra))
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeStandardQuery
+                    (LSQ.BlockQuery (QueryIfCurrentDijkstra GetLedgerTip))
+                    (eraMismatchOrResult (encodePoint . castPoint @(Praos crypto)))
+                    (genResultInEraPraos (Proxy @DijkstraEra))
 
 parseQueryLedgerTreasuryAndReserves
     :: forall crypto f. ()
-    => GenResult crypto f AccountState
+    => GenResult crypto f Ledger.ChainAccountState
     -> Json.Value
     -> Json.Parser (QueryInEra f (CardanoBlock crypto))
 parseQueryLedgerTreasuryAndReserves genResult =
@@ -1190,6 +1233,8 @@ parseQueryLedgerTreasuryAndReserves genResult =
                     LSQ.BlockQuery $ QueryIfCurrentBabbage GetAccountState
                 SomeShelleyEra ShelleyBasedEraConway ->
                     LSQ.BlockQuery $ QueryIfCurrentConway GetAccountState
+                SomeShelleyEra ShelleyBasedEraDijkstra ->
+                    LSQ.BlockQuery $ QueryIfCurrentDijkstra GetAccountState
             )
 
 parseQueryLedgerDump
@@ -1236,6 +1281,11 @@ parseQueryLedgerDump genResult =
                     (LSQ.BlockQuery $ QueryIfCurrentConway $ GetCBOR DebugNewEpochState)
                     (saveToDisk filepath . eraMismatchOrResult unSerialised)
                     (genResult $ Proxy @ConwayEra)
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeEffectfullQuery
+                    (LSQ.BlockQuery $ QueryIfCurrentDijkstra $ GetCBOR DebugNewEpochState)
+                    (saveToDisk filepath . eraMismatchOrResult unSerialised)
+                    (genResult $ Proxy @DijkstraEra)
   where
     saveToDisk
         :: forall m. (MonadDisk m)
@@ -1292,6 +1342,11 @@ parseQueryLedgerNonces genResult =
                         (LSQ.BlockQuery $ QueryIfCurrentConway DebugChainDepState)
                         (eraMismatchOrResult encodePraosState)
                         (genResult $ Proxy @ConwayEra)
+                SomeShelleyEra ShelleyBasedEraDijkstra ->
+                    Just $ SomeStandardQuery
+                        (LSQ.BlockQuery $ QueryIfCurrentDijkstra DebugChainDepState)
+                        (eraMismatchOrResult encodePraosState)
+                        (genResult $ Proxy @DijkstraEra)
   where
     encodeTPraosState
         :: TPraosState
@@ -1370,6 +1425,11 @@ parseQueryLedgerOperationalCertificates genResult =
                         (LSQ.BlockQuery $ QueryIfCurrentConway DebugChainDepState)
                         (eraMismatchOrResult encodePraosState)
                         (genResult $ Proxy @ConwayEra)
+                SomeShelleyEra ShelleyBasedEraDijkstra ->
+                    Just $ SomeStandardQuery
+                        (LSQ.BlockQuery $ QueryIfCurrentDijkstra DebugChainDepState)
+                        (eraMismatchOrResult encodePraosState)
+                        (genResult $ Proxy @DijkstraEra)
   where
     encodeTPraosState
         :: TPraosState
@@ -1425,6 +1485,9 @@ parseQueryLedgerProjectedRewards genResult =
                         (GetNonMyopicMemberRewards credentials)
                 SomeShelleyEra ShelleyBasedEraConway ->
                     LSQ.BlockQuery $ QueryIfCurrentConway
+                        (GetNonMyopicMemberRewards credentials)
+                SomeShelleyEra ShelleyBasedEraDijkstra ->
+                    LSQ.BlockQuery $ QueryIfCurrentDijkstra
                         (GetNonMyopicMemberRewards credentials)
             )
   where
@@ -1545,6 +1608,26 @@ parseQueryLedgerRewardAccountSummaries genResult =
                     (\a b c -> mergeAll c a b)
                     (eraMismatchOrResult encodeRewardAccountSummaries)
                     genResult
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                SomeCompound2Query
+                    (LSQ.BlockQuery
+                        (QueryIfCurrentDijkstra
+                            (GetFilteredDelegationsAndRewardAccounts credentials)
+                        )
+                    )
+                    (\_ -> LSQ.BlockQuery
+                        (QueryIfCurrentDijkstra
+                            (GetStakeDelegDeposits credentials)
+                        )
+                    )
+                    (\_ deposits -> LSQ.BlockQuery
+                        (QueryIfCurrentDijkstra
+                            (GetFilteredVoteDelegatees (Map.keysSet deposits))
+                        )
+                    )
+                    (\a b c -> mergeAll c a b)
+                    (eraMismatchOrResult encodeRewardAccountSummaries)
+                    genResult
   where
     mergeAll
         :: VoteDelegatees
@@ -1619,6 +1702,11 @@ parseQueryLedgerProtocolParameters genResultInEra =
                     (LSQ.BlockQuery (QueryIfCurrentConway GetCurrentPParams))
                     (eraMismatchOrResult Conway.encodePParams)
                     (genResultInEra (Proxy @ConwayEra))
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeStandardQuery
+                    (LSQ.BlockQuery (QueryIfCurrentDijkstra GetCurrentPParams))
+                    (eraMismatchOrResult Dijkstra.encodePParams)
+                    (genResultInEra (Proxy @DijkstraEra))
 
 parseQueryLedgerGovernanceProposals
     :: forall crypto f. ()
@@ -1642,13 +1730,13 @@ parseQueryLedgerGovernanceProposals genResultInEra =
             SomeShelleyEra ShelleyBasedEraConway ->
                 Just $ SomeStandardQuery
                     (LSQ.BlockQuery $ QueryIfCurrentConway GetGovState)
-                    (eraMismatchOrResult
-                        (encodeFoldable encodeGovActionState
-                            . view Ledger.Conway.pPropsL
-                            . Ledger.Conway.cgsProposals
-                        )
-                    )
+                    (eraMismatchOrResult (encodeFoldable (encodeGovActionState Conway.encodePParamsUpdate) . govProposals))
                     (genResultInEra (Proxy @ConwayEra))
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeStandardQuery
+                    (LSQ.BlockQuery $ QueryIfCurrentDijkstra GetGovState)
+                    (eraMismatchOrResult (encodeFoldable (encodeGovActionState Dijkstra.encodePParamsUpdate) . govProposals))
+                    (genResultInEra (Proxy @DijkstraEra))
 
 parseQueryLedgerGovernanceProposalsByProposalReference
     :: forall crypto f. ()
@@ -1674,14 +1762,24 @@ parseQueryLedgerGovernanceProposalsByProposalReference genResultInEra =
                 Just $ SomeStandardQuery
                     (LSQ.BlockQuery $ QueryIfCurrentConway GetGovState)
                     (eraMismatchOrResult
-                        (encodeFoldable encodeGovActionState
+                        (encodeFoldable (encodeGovActionState Conway.encodePParamsUpdate)
                             . (`Map.restrictKeys` ks)
                             . OMap.toMap
-                            . view Ledger.Conway.pPropsL
-                            . Ledger.Conway.cgsProposals
+                            . govProposals
                         )
                     )
                     (genResultInEra (Proxy @ConwayEra))
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeStandardQuery
+                    (LSQ.BlockQuery $ QueryIfCurrentDijkstra GetGovState)
+                    (eraMismatchOrResult
+                        (encodeFoldable (encodeGovActionState Dijkstra.encodePParamsUpdate)
+                            . (`Map.restrictKeys` ks)
+                            . OMap.toMap
+                            . govProposals
+                        )
+                    )
+                    (genResultInEra (Proxy @DijkstraEra))
 
 
 parseQueryLedgerLiveStakeDistribution
@@ -1712,6 +1810,8 @@ parseQueryLedgerLiveStakeDistribution genResult =
                     LSQ.BlockQuery $ QueryIfCurrentBabbage GetStakeDistribution
                 SomeShelleyEra ShelleyBasedEraConway ->
                     LSQ.BlockQuery $ QueryIfCurrentConway GetStakeDistribution
+                SomeShelleyEra ShelleyBasedEraDijkstra ->
+                    LSQ.BlockQuery $ QueryIfCurrentDijkstra GetStakeDistribution
             )
 
 parseQueryLedgerUtxo
@@ -1753,6 +1853,11 @@ parseQueryLedgerUtxo genResultInEra =
                     (LSQ.BlockQuery (QueryIfCurrentConway GetUTxOWhole))
                     (eraMismatchOrResult Babbage.encodeUtxo)
                     (genResultInEra (Proxy @ConwayEra))
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeStandardQuery
+                    (LSQ.BlockQuery (QueryIfCurrentDijkstra GetUTxOWhole))
+                    (eraMismatchOrResult Dijkstra.encodeUtxo)
+                    (genResultInEra (Proxy @DijkstraEra))
 
 parseQueryLedgerUtxoByAddress
     :: forall crypto f. ()
@@ -1794,6 +1899,11 @@ parseQueryLedgerUtxoByAddress genResultInEra =
                     (LSQ.BlockQuery (QueryIfCurrentConway (GetUTxOByAddress addrs)))
                     (eraMismatchOrResult Babbage.encodeUtxo)
                     (genResultInEra (Proxy @ConwayEra))
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeStandardQuery
+                    (LSQ.BlockQuery (QueryIfCurrentDijkstra (GetUTxOByAddress addrs)))
+                    (eraMismatchOrResult Dijkstra.encodeUtxo)
+                    (genResultInEra (Proxy @DijkstraEra))
 
 parseQueryLedgerUtxoByOutputReference
     :: forall crypto f. ()
@@ -1835,6 +1945,11 @@ parseQueryLedgerUtxoByOutputReference genResultInEra =
                     (LSQ.BlockQuery $ QueryIfCurrentConway (GetUTxOByTxIn ins))
                     (eraMismatchOrResult Babbage.encodeUtxo)
                     (genResultInEra (Proxy @ConwayEra))
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeStandardQuery
+                    (LSQ.BlockQuery $ QueryIfCurrentDijkstra (GetUTxOByTxIn ins))
+                    (eraMismatchOrResult Dijkstra.encodeUtxo)
+                    (genResultInEra (Proxy @DijkstraEra))
 
 parseQueryNetworkGenesisConfiguration
     :: forall f crypto. ()
@@ -1900,6 +2015,8 @@ parseQueryLedgerStakePoolsPerformances genResult =
                     LSQ.BlockQuery $ QueryIfCurrentBabbage GetRewardInfoPools
                 SomeShelleyEra ShelleyBasedEraConway ->
                     LSQ.BlockQuery $ QueryIfCurrentConway GetRewardInfoPools
+                SomeShelleyEra ShelleyBasedEraDijkstra ->
+                    LSQ.BlockQuery $ QueryIfCurrentDijkstra GetRewardInfoPools
             )
 
 parseQueryLedgerRewardsProvenance
@@ -1952,11 +2069,18 @@ parseQueryLedgerRewardsProvenance genResult =
                     (\(getCompactGenesis -> genesis) -> newRewardsProvenance genesis . deserialisePartialNewEpochState)
                     (eraMismatchOrResult encodeRewardsProvenance)
                     genResult
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeCompoundQuery
+                    (LSQ.BlockQuery $ QueryIfCurrentDijkstra GetGenesisConfig)
+                    (\_ -> LSQ.BlockQuery $ QueryIfCurrentDijkstra (GetCBOR DebugNewEpochState))
+                    (\(getCompactGenesis -> genesis) -> newRewardsProvenance genesis . deserialisePartialNewEpochState)
+                    (eraMismatchOrResult encodeRewardsProvenance)
+                    genResult
 
 parseQueryLedgerStakePools
     :: forall crypto f. ()
-    => GenResult crypto f (Map (Ledger.KeyHash 'StakePool) Ledger.PoolParams)
-    -> GenResult crypto f (Map (Ledger.KeyHash 'StakePool) (Maybe Ledger.PoolParams, StrictMaybe Coin))
+    => GenResult crypto f (Map (Ledger.KeyHash StakePool) Ledger.StakePoolParams)
+    -> GenResult crypto f (Map (Ledger.KeyHash StakePool) (Maybe Ledger.StakePoolParams, StrictMaybe Coin))
     -> Json.Value
     -> Json.Parser (QueryInEra f (CardanoBlock crypto))
 parseQueryLedgerStakePools genResultNoStake genResult =
@@ -1971,9 +2095,9 @@ parseQueryLedgerStakePools genResultNoStake genResult =
     encodeStakePoolsWithoutStake = encodeStakePools . Map.map (\params -> (Just params,SNothing))
 
     mergeDistrAndParams
-        :: Map (Ledger.KeyHash 'StakePool) Coin
-        -> Map (Ledger.KeyHash 'StakePool) Ledger.PoolParams
-        -> Map (Ledger.KeyHash 'StakePool) (Maybe Ledger.PoolParams, StrictMaybe Coin)
+        :: Map (Ledger.KeyHash StakePool) Coin
+        -> Map (Ledger.KeyHash StakePool) Ledger.StakePoolParams
+        -> Map (Ledger.KeyHash StakePool) (Maybe Ledger.StakePoolParams, StrictMaybe Coin)
     mergeDistrAndParams =
         Map.merge
            (Map.mapMissing $ \_ distr -> (Nothing, SJust distr))
@@ -1999,6 +2123,13 @@ parseQueryLedgerStakePools genResultNoStake genResult =
                     mergeDistrAndParams
                     (eraMismatchOrResult encodeStakePools)
                     genResult
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeCompoundQuery
+                    (LSQ.BlockQuery (QueryIfCurrentDijkstra (GetSPOStakeDistr ids)))
+                    (\_ -> LSQ.BlockQuery (QueryIfCurrentDijkstra (GetStakePoolParams ids)))
+                    mergeDistrAndParams
+                    (eraMismatchOrResult encodeStakePools)
+                    genResult
 
         | otherwise =
             (\queryDef -> Just $ SomeStandardQuery
@@ -2020,6 +2151,8 @@ parseQueryLedgerStakePools genResultNoStake genResult =
                     LSQ.BlockQuery $ QueryIfCurrentBabbage (GetStakePoolParams ids)
                 SomeShelleyEra ShelleyBasedEraConway ->
                     LSQ.BlockQuery $ QueryIfCurrentConway (GetStakePoolParams ids)
+                SomeShelleyEra ShelleyBasedEraDijkstra ->
+                    LSQ.BlockQuery $ QueryIfCurrentDijkstra (GetStakePoolParams ids)
             )
 
     getAllStakePools includeStake
@@ -2043,6 +2176,18 @@ parseQueryLedgerStakePools genResultNoStake genResult =
                     -- 1. We cannot get all params for all stake pools without explicitly listing them.
                     -- 2. The key set from SPOStakeDistr only contains pools that have delegators; so we're missing quite a lot of keys.
                     (\allPools _ -> LSQ.BlockQuery (QueryIfCurrentConway (GetStakePoolParams allPools)))
+                    (const mergeDistrAndParams)
+                    (eraMismatchOrResult encodeStakePools)
+                    genResult
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                Just $ SomeCompound2Query
+                    (LSQ.BlockQuery (QueryIfCurrentDijkstra GetStakePools))
+                    (\_ -> LSQ.BlockQuery (QueryIfCurrentDijkstra (GetSPOStakeDistr Set.empty)))
+                    -- NOTE: We need the extra 'GetStakePools' query here because:
+                    --
+                    -- 1. We cannot get all params for all stake pools without explicitly listing them.
+                    -- 2. The key set from SPOStakeDistr only contains pools that have delegators; so we're missing quite a lot of keys.
+                    (\allPools _ -> LSQ.BlockQuery (QueryIfCurrentDijkstra (GetStakePoolParams allPools)))
                     (const mergeDistrAndParams)
                     (eraMismatchOrResult encodeStakePools)
                     genResult
@@ -2087,6 +2232,13 @@ parseQueryLedgerStakePools genResultNoStake genResult =
                 SomeCompoundQuery
                     (LSQ.BlockQuery (QueryIfCurrentConway GetStakePools))
                     (LSQ.BlockQuery . QueryIfCurrentConway . GetStakePoolParams)
+                    (const identity)
+                    (eraMismatchOrResult encodeStakePoolsWithoutStake)
+                    genResultNoStake
+            SomeShelleyEra ShelleyBasedEraDijkstra ->
+                SomeCompoundQuery
+                    (LSQ.BlockQuery (QueryIfCurrentDijkstra GetStakePools))
+                    (LSQ.BlockQuery . QueryIfCurrentDijkstra . GetStakePoolParams)
                     (const identity)
                     (eraMismatchOrResult encodeStakePoolsWithoutStake)
                     genResultNoStake
@@ -2209,9 +2361,9 @@ decodeCoin = Json.withObject "Lovelace" $ \o -> do
     pure $ Ledger.word64ToCoin lovelace
 
 decodeStakingCredential
-    :: (ByteString -> Json.Parser (Ledger.Credential 'Staking))
+    :: (ByteString -> Json.Parser (Ledger.Credential Staking))
     -> Json.Value
-    -> Json.Parser (Ledger.Credential 'Staking)
+    -> Json.Parser (Ledger.Credential Staking)
 decodeStakingCredential decodeAsKeyOrScript =
     Json.withText "StakingCredential" $ \(encodeUtf8 -> str) -> asum
         [ decodeBase16 str >>=
@@ -2234,19 +2386,19 @@ decodeStakingCredential decodeAsKeyOrScript =
   where
     decodeAsStakeAddress
         :: ByteString
-        -> Json.Parser (Ledger.Credential 'Staking)
+        -> Json.Parser (Ledger.Credential Staking)
     decodeAsStakeAddress =
-        fmap Ledger.raCredential
+        fmap (Ledger.unAccountId . Ledger.aaId)
             . maybe invalidStakeAddress pure
-            . Ledger.deserialiseRewardAccount
+            . Ledger.deserialiseAccountAddress
       where
         invalidStakeAddress =
             fail "invalid stake address"
 
 decodeDRepCredential
-    :: (ByteString -> Json.Parser (Ledger.Credential 'DRepRole))
+    :: (ByteString -> Json.Parser (Ledger.Credential DRepRole))
     -> Json.Value
-    -> Json.Parser (Ledger.Credential 'DRepRole)
+    -> Json.Parser (Ledger.Credential DRepRole)
 decodeDRepCredential decodeAsKeyOrScript =
     Json.withText "DRepCredential" $ \(encodeUtf8 -> str) -> asum
         [ decodeBase16 str >>=
@@ -2350,7 +2502,7 @@ decodePolicyId =
 
 decodePoolId
     :: Json.Value
-    -> Json.Parser (Ledger.KeyHash 'StakePool)
+    -> Json.Parser (Ledger.KeyHash StakePool)
 decodePoolId = Json.withObject "StakePoolId" $ \obj -> do
     txt <- obj .: "id"
     poolIdFromBytes fromBech32 txt <|> poolIdFromBytes fromBase16 txt
@@ -2400,11 +2552,11 @@ decodeScript v =
                     (Just bytes, _) -> do
                         case decodeCborAnn @era "Script<Native>" Binary.decCBOR (toLazy bytes) of
                             Right script ->
-                                pure (Ledger.Alonzo.TimelockScript script)
+                                pure (Ledger.Alonzo.NativeScript script)
                             Left (_ :: Text) ->
                                 fail "couldn't decode native script"
                     (_, Just script) ->
-                        Ledger.Alonzo.TimelockScript <$> decodeTimeLock script
+                        Ledger.Alonzo.NativeScript <$> decodeTimeLock script
                     (_, _) ->
                         fail "missing field 'cbor' or 'json' to decode native script"
             Just lang@"plutus:v1" -> do
@@ -2478,7 +2630,7 @@ decodeSerializedTransaction
     :: forall crypto constraint.
         ( PraosCrypto crypto
         , TPraos.PraosCrypto crypto
-        , constraint ~ (MostRecentEra (CardanoBlock crypto) ~ ConwayEra)
+        , constraint ~ (MostRecentEra (CardanoBlock crypto) ~ DijkstraEra)
         , crypto ~ StandardCrypto
         )
     => Json.Value
@@ -2486,18 +2638,19 @@ decodeSerializedTransaction
 decodeSerializedTransaction = Json.withText "Transaction" $ \(encodeUtf8 -> utf8) -> do
     bytes <- decodeBase16 utf8 <|> invalidEncodingError
     -- NOTE (1):
-    -- The order in which we parser matters! Older eras first. formats
-    -- are forward-compatible, and near hard-forks, there's a period where the
-    -- software can understand the next era but, that era isn't available yet.
-    --
-    -- Therefore, we need to favor parsing older eras so that existing code keep
-    -- working. Transactions are only decoded in the new era when they are using
-    -- features not available in older ones.
+    -- The order in which we parse matters! Conway transactions can successfully
+    -- deserialize as Babbage (the Babbage decoder accepts Conway-era CBOR).
+    -- Since Babbage evaluation was dropped (per era rotation policy), this would
+    -- wrap Conway transactions as GenTxBabbage and reject them as "unsupported
+    -- era". We try Conway and Dijkstra first so transactions are evaluated in
+    -- the current era. Older eras are kept as fallbacks to provide specific
+    -- "unsupported era" diagnostics rather than generic deserialization errors.
     --
     -- NOTE (2):
     -- Avoiding 'asum' here because it generates poor errors on failures.
-    pure $  deserialiseCBOR @BabbageEra GenTxBabbage bytes
-        <|> deserialiseCBOR @ConwayEra  GenTxConway  bytes
+    pure $  deserialiseCBOR @ConwayEra  GenTxConway  bytes
+        <|> deserialiseCBOR @DijkstraEra GenTxDijkstra bytes
+        <|> deserialiseCBOR @BabbageEra GenTxBabbage bytes
         <|> deserialiseCBOR @AlonzoEra  GenTxAlonzo  bytes
         <|> deserialiseCBOR @MaryEra    GenTxMary    bytes
         <|> deserialiseCBOR @AllegraEra GenTxAllegra bytes
@@ -2530,20 +2683,26 @@ decodeSerializedTransaction = Json.withText "Transaction" $ \(encodeUtf8 -> utf8
         -> ByteString
         -> MultiEraDecoder (GenTx (CardanoBlock crypto))
     deserialiseCBOR mk bytes =
-        mk <$> decodeCborWith @era "Transaction"
-            (\e -> MultiEraDecoderErrors
-                [ ( SomeShelleyEra (shelleyBasedEra @era)
-                  , e
-                  , fromIntegral $ BS.length bytes
-                  )
-                ]
-            )
-            (Binary.fromPlainDecoder fromCBOR)
-            (if  wrapper `BS.isPrefixOf` bytes
-               then fromStrict bytes
-               else wrap bytes
+        mk <$> either reject pure
+            (Binary.decodeFullDecoder version "Transaction"
+                (Binary.fromPlainDecoder fromCBOR)
+                (if  wrapper `BS.isPrefixOf` bytes
+                   then fromStrict bytes
+                   else wrap bytes
+                )
             )
       where
+        -- Use eraProtVerHigh to accept transactions from any protocol
+        -- version within the era (e.g. Conway PV9, PV10, PV11).
+        version = Ledger.eraProtVerHigh @era
+
+        reject e = MultiEraDecoderErrors
+            [ ( SomeShelleyEra (shelleyBasedEra @era)
+              , e
+              , fromIntegral $ BS.length bytes
+              )
+            ]
+
         wrapper = BS.pack [216, 24] -- D818...
 
         -- Cardano tools have a tendency to wrap cbor in cbor (e.g cardano-cli).
@@ -2708,6 +2867,7 @@ decodeUtxo v = do
             <*> (decodeTxOut o >>= \case
                     TxOutInBabbageEra o' -> pure o'
                     TxOutInConwayEra{}   -> empty
+                    TxOutInDijkstraEra{} -> empty
                 )
 
     decodeConwayUtxoEntry
@@ -2718,6 +2878,7 @@ decodeUtxo v = do
             <*> (decodeTxOut o >>= \case
                     TxOutInBabbageEra o' -> pure (upgrade o')
                     TxOutInConwayEra  o' -> pure o'
+                    TxOutInDijkstraEra{} -> empty
                 )
 
 decodeValue
@@ -2762,3 +2923,6 @@ decodeBech32
     -> Json.Parser (Bech32.HumanReadablePart, Bech32.DataPart)
 decodeBech32 =
     either (fail . show) pure . Bech32.decodeLenient . decodeUtf8
+
+govProposals :: forall era. Ledger.ConwayGovState era -> OMap Ledger.GovActionId (GovActionState era)
+govProposals = view Ledger.Conway.pPropsL . view Ledger.cgsProposalsL

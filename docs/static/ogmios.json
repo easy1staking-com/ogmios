@@ -2625,7 +2625,7 @@
       , "message": { "type": "string" }
       , "data":
         { "type": "object"
-        , "required": [ "shelley", "allegra", "mary", "alonzo", "babbage", "conway" ]
+        , "required": [ "shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra" ]
         , "additionalProperties": false
         , "properties":
           { "shelley": { "type": "string" }
@@ -2634,6 +2634,7 @@
           , "alonzo": { "type": "string" }
           , "babbage": { "type": "string" }
           , "conway": { "type": "string" }
+          , "dijkstra": { "type": "string" }
           }
         }
       }
@@ -4483,6 +4484,34 @@
         , "additionalProperties": false
         , "properties":
           { "code": { "type": "integer", "enum": [ 3168 ] }
+          , "message": { "type": "string" }
+          }
+        }
+      , { "title": "SubmitTransactionFailure<PointerAddressInCollateralReturn>"
+        , "description": "The collateral return output contains a pointer address, which is not permitted in the Dijkstra era."
+        , "type": "object"
+        , "required": [ "code", "message", "data" ]
+        , "additionalProperties": false
+        , "properties":
+          { "code": { "type": "integer", "enum": [ 3169 ] }
+          , "message": { "type": "string" }
+          , "data":
+            { "type": "object"
+            , "required": [ "output" ]
+            , "additionalProperties": false
+            , "properties":
+              { "output": { "$ref": "cardano.json#/definitions/TransactionOutput" }
+              }
+            }
+          }
+        }
+      , { "title": "SubmitTransactionFailure<SpendingOutputFromSubTransaction>"
+        , "description": "The transaction attempts to spend outputs created by its own sub-transactions, which would create a circular dependency."
+        , "type": "object"
+        , "required": [ "code", "message" ]
+        , "additionalProperties": false
+        , "properties":
+          { "code": { "type": "integer", "enum": [ 3170 ] }
           , "message": { "type": "string" }
           }
         }
